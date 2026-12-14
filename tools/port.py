@@ -42,10 +42,15 @@ def preprocess(gcc, fw, unit, recipe):
 
 def isr_stubs(fw, recipe):
     """C stand-ins for the firmware's assembly interrupt wrappers: FM1_ISR name, handler."""
-    lines = ["/* made by tools/port.py: the firmware's interrupt wrappers, as plain calls */"]
+    lines = ["/* made by tools/port.py: the firmware's interrupt wrappers, as plain calls (FM1_ISR_F: with a frame of",
+             " * the interrupted registers, r0-r3, reti, rets, psr, all zero here) */", "#include <stdint.h>"]
     for f in recipe.get("isr_files", []):
-        for name, handler in re.findall(r'^\s*FM1_ISR\s+(\w+)\s*,\s*(\w+)', (fw / f).read_text(), re.M):
-            lines.append(f"extern void {handler}(void);\nvoid {name}(void) {{ {handler}(); }}")
+        for macro, name, handler in re.findall(r'^\s*(FM1_ISR\w*)\s+(\w+)\s*,\s*(\w+)', (fw / f).read_text(), re.M):
+            if macro.endswith("_F"):
+                lines.append(f"extern void {handler}(uint32_t *frame);\n"
+                             f"void {name}(void) {{ uint32_t frame[8] = {{0}}; {handler}(frame); }}")
+            else:
+                lines.append(f"extern void {handler}(void);\nvoid {name}(void) {{ {handler}(); }}")
     return "\n".join(lines) + "\n"
 
 

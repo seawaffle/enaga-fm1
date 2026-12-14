@@ -64,6 +64,8 @@ enum { IRQ_ALNK0 = 11, IRQ_TIMER5 = 63 };
 #define SFC_CON 0x40200u                /* the flash controller (read in place): bit 31 busy */
 #define PORTD_OUT 0x500C0u              /* PD0: the flash's CS#, low = selected */
 #define CACHE_CON 0x1EEE008u            /* bit 14: the cache idle */
+#define USB_CON1 0x11804u               /* the USB controller's register port: bit 15 done, the byte read in 7..0.
+                                         * It answers, and every register reads 0: a cable, no host talking */
 
 /* ---- time: TIMER4, 24 ticks a microsecond, from the audio blocks (each exactly 64 / 48 kHz = 32,000 ticks) and the
  * cycle counter within a block */
@@ -86,7 +88,8 @@ static uint32_t now_ticks(void)
         t0 = block_tscl;
         d = tscl() - t0;
     } while (n != block_count);
-    d = (uint32_t)(((uint64_t)d * 24u) / (CPU_HZ / 1000000u));
+    if (d > 2u * (CPU_HZ / 750u)) d = 2u * (CPU_HZ / 750u);   /* (no more than two blocks: no overflow below) */
+    d = (d * 4228u) >> 16;                     /* * 24 / 372: 24 ticks a microsecond, 372 cycles a microsecond */
     if (d >= TICKS_PER_BLOCK) d = TICKS_PER_BLOCK - 1u;
     return n * TICKS_PER_BLOCK + d;
 }
@@ -133,7 +136,7 @@ static uint32_t fw_stack[FW_STACK_WORDS] __attribute__((aligned(8)));
 static ctx_t app_ctx, fw_ctx;
 static void (*fw_entry)(void);
 static uint8_t fw_running, fw_done;
-static uint32_t slice_end;                     /* ticks */
+static uint32_t slice_end;                     /* TSCL */
 static uint32_t yields;
 
 static void fw_trampoline(void)
@@ -150,7 +153,11 @@ static void yield(void)
 }
 
 /* ---- interrupts: the main code's cli/sti, ICFG's bit 8, each source's enable in ICFG(n) */
-static volatile uint8_t irq_on, in_isr;
+static volatile uint8_t irq_on;
+/* who is running: the main code (0), the audio interrupt, run from the app's main context ahead of the sound (1), or
+ * TIMER5, from Enaga's audio callback (2), which can come in on top of either */
+enum { LV_MAIN, LV_ALNK, LV_TIMER };
+static volatile uint8_t level;
 static volatile uint32_t icfg;
 static uint32_t isr_calls[2], isr_skipped;
 
@@ -164,19 +171,13 @@ static void dispatch(uint32_t n)
 
 /* ---- the access hook: what is handed out, per level (main code, interrupt) */
 typedef struct { uint32_t addr, old; } pending_t;
-static pending_t pend[2];
+static pending_t pend[3];
 static void on_write(uint32_t addr, uint32_t old, uint32_t v);
-
-static uint32_t *reg(uint32_t a)                /* a register, in the peripheral or the CPU range */
-{
-    return a >= CORE_BASE ? &core_mem[(a - CORE_BASE) / 4u] : &io_mem[(a - IO_BASE) / 4u];
-}
-#define REG(a) (*reg(a))
 
 static void commit(pending_t *p)
 {
     if (p->addr) {
-        uint32_t v = REG(p->addr);
+        uint32_t v = IO32(p->addr);
         uint32_t a = p->addr;
         p->addr = 0;
         if (v != p->old) on_write(a, p->old, v);
@@ -407,7 +408,7 @@ static void before_access(uint32_t a)
     else if (a == SPI0_CON) IO32(SPI0_CON) = (IO32(SPI0_CON) | 0x8000u) & ~0x4000u;
     else if (a == SPI0_BUF) IO32(SPI0_BUF) = BUF_SENTINEL | fl.buf_rx;
     else if (a == SFC_CON) IO32(SFC_CON) &= ~0x80000000u;
-    else if (a == CACHE_CON) REG(CACHE_CON) |= 0x4000u;
+    else if (a == USB_CON1) IO32(USB_CON1) = (IO32(USB_CON1) & ~0xFFu) | 0x8000u;
 }
 
 static void on_write(uint32_t a, uint32_t old, uint32_t v)
@@ -443,36 +444,47 @@ static void on_write(uint32_t a, uint32_t old, uint32_t v)
     }
 }
 
-static int modelled(uint32_t a)
-{
-    return a == T4_CNT || a == T5_CON || (a >= SPI1_CON && a <= SPI1_CNT) || a == ALNK_CON2 ||
-           a == ADC_CON || a == ADC_RES || (a >= PORT(PA) && a < PORT(PC) + 0x40u) || a == SPI0_CON ||
-           a == SPI0_BUF || a == SFC_CON || a == PORTD_OUT || a == CACHE_CON;
-}
+/* which registers have a model: a byte per word of the peripheral range (vfm1_init fills it) */
+static uint8_t modelled[IO_SIZE / 4];
+static const uint32_t MODELLED[] = {T4_CNT, T5_CON, SPI1_CON, SPI1_BUF, SPI1_ADR, SPI1_CNT, ALNK_CON2, ADC_CON,
+                                    ADC_RES, PORT(PA) + P_OUT, PORT(PA) + P_IN, PORT(PB) + P_IN, SPI0_CON, SPI0_BUF,
+                                    SFC_CON, PORTD_OUT, USB_CON1};
 
 uintptr_t vfm1_io(uint32_t addr)
 {
-    pending_t *p = &pend[in_isr ? 1 : 0];
-    commit(p);
-    if (addr < IO_BASE + IO_SIZE || (addr >= CORE_BASE && addr < CORE_BASE + CORE_SIZE)) {
-        uint32_t a = addr & ~3u;
-        if (!in_isr && fw_running && (int32_t)(now_ticks() - slice_end) > 0)
+    pending_t *p = &pend[level];
+    if (p->addr) commit(p);
+    if (addr < IO_BASE + IO_SIZE) {
+        const uint32_t a = addr & ~3u;
+        if (level == LV_MAIN && fw_running && (int32_t)(tscl() - slice_end) > 0)
             yield();                               /* (before this access is handed out: its write comes after) */
-        if (modelled(a)) {
+        if (modelled[a / 4u]) {
             before_access(a);
             p->addr = a;
-            p->old = REG(a);
+            p->old = IO32(a);
         }
-        return (uintptr_t)reg(a) + (addr & 3u);
+        return (uintptr_t)io_mem + addr;
     }
     if (addr >= SRAM_BASE && addr < SRAM_BASE + SRAM_SIZE) return (uintptr_t)sram_mem + (addr - SRAM_BASE);
+    if (addr >= CORE_BASE && addr < CORE_BASE + CORE_SIZE) {
+        if (level == LV_MAIN && fw_running && (int32_t)(tscl() - slice_end) > 0) yield();
+        if ((addr & ~3u) == CACHE_CON) CORE32(CACHE_CON) |= 0x4000u;
+        return (uintptr_t)core_mem + (addr - CORE_BASE);
+    }
     if (addr >= XIP_BASE && addr < XIP_BASE + FLASH_SIZE - 0x4000u) return (uintptr_t)flash_mem + (addr - XIP_BASE + 0x4000u);
     return addr;
 }
 
 void vfm1_barrier(void) {}
-void vfm1_cli(void) { if (!in_isr) irq_on = 0; }
-void vfm1_sti(void) { if (!in_isr) irq_on = 1; }
+
+uint32_t vfm1_sp(void)
+{
+    uint32_t sp;
+    __asm__ volatile("mv .s2 B15, %0" : "=b"(sp));
+    return sp;
+}
+void vfm1_cli(void) { if (level == LV_MAIN) irq_on = 0; }
+void vfm1_sti(void) { if (level == LV_MAIN) irq_on = 1; }
 uint32_t vfm1_icfg_get(void) { return icfg; }
 void vfm1_icfg_set(uint32_t v) { icfg = v; }
 
@@ -481,7 +493,7 @@ void vfm1_unsupported(const char *what) { unsupported_what = what; }
 
 void vfm1_idle(void)
 {
-    if (!in_isr && fw_running) yield();
+    if (level == LV_MAIN && fw_running) yield();
 }
 
 /* ---- the app's side */
@@ -489,6 +501,7 @@ void vfm1_init(void (*entry)(void))
 {
     uint32_t i;
     for (i = 0; i < FLASH_SIZE; i++) flash_mem[i] = 0xFFu;
+    for (i = 0; i < sizeof MODELLED / sizeof MODELLED[0]; i++) modelled[MODELLED[i] / 4u] = 1;
     IO32(PORT(PA) + P_IN) = 0xFFFFFFFFu;
     IO32(PORT(PB) + P_IN) = 0xFFFFFFFFu;
     block_tscl = tscl();
@@ -499,10 +512,26 @@ void vfm1_init(void (*entry)(void))
     irq_on = 0;
 }
 
+/* The audio interrupt, from the main context: the halves rendered ahead until the FIFO holds AHEAD frames. The main
+ * code is paused at an access, as an interrupt would find it; with its interrupts off, nothing is rendered. */
+#define AHEAD 1024u
+static void pump_audio(void)
+{
+    if (!irq_on || !(icfg & 0x100u)) return;
+    level = LV_ALNK;
+    while (fifo_count() < AHEAD) {
+        if (!produce_half()) break;
+        commit(&pend[LV_ALNK]);
+        isr_calls[1]++;
+    }
+    level = LV_MAIN;
+}
+
 void vfm1_run_main(uint32_t slice_us)
 {
+    pump_audio();
     if (fw_done) return;
-    slice_end = now_ticks() + slice_us * 24u;
+    slice_end = tscl() + slice_us * (CPU_HZ / 1000000u);
     fw_running = 1;
     vfm1_switch(&app_ctx, &fw_ctx);
     fw_running = 0;
@@ -510,32 +539,27 @@ void vfm1_run_main(uint32_t slice_us)
 
 void vfm1_audio(float *out, uint32_t frames)
 {
-    uint32_t i, need, t5;
+    uint32_t i, t5;
     static uint32_t t5_due;
+    const uint8_t below = level;               /* what this came in on top of */
     block_count++;
     block_tscl = tscl();
-    in_isr = 1;
-    commit(&pend[0]);                          /* a write the main code finished just before this */
+    level = LV_TIMER;
+    commit(&pend[below]);                      /* a write it finished just before this */
     if (irq_on && (icfg & 0x100u)) {
         /* TIMER5: 10 kHz, 13.33 a block */
         t5_due += 40u;
         for (t5 = 0; t5_due >= 3u; t5_due -= 3u, t5++) {
             enc_step();
             dispatch(IRQ_TIMER5);
-            commit(&pend[1]);
+            commit(&pend[LV_TIMER]);
         }
         isr_calls[0] += t5;
-        need = (frames * 44100u) / 48000u + 4u;
-        while (fifo_count() < need + 512u) {
-            if (!produce_half()) break;
-            commit(&pend[1]);
-            isr_calls[1]++;
-        }
     } else {
         isr_skipped++;
     }
-    if (pend[0].addr) pend[0].old = IO32(pend[0].addr);   /* the main code's next write: against what is there now */
-    in_isr = 0;
+    if (pend[below].addr) pend[below].old = IO32(pend[below].addr);   /* its next write: against what is there now */
+    level = below;
     /* 44.1 kHz -> 48 kHz, linear */
     for (i = 0; i < frames; i++) {
         if (fifo_count() < 2u) {

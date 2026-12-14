@@ -1,0 +1,10 @@
+{
+  "name": "FM-106",
+  "folder": "FM106",
+  "source": "https://github.com/PatttF/fm-106",
+  "units": ["firmware/src/fm106.c"],
+  "include": ["firmware/hal", "firmware/src", "firmware/gen"],
+  "defines": {"FELUCCA_ID": "\"FM-1_990\"", "APP_VER": "\"0.0\"", "DINGHY_DUAL_CORE": "0"},
+  "entry": "fm1_cstart",
+  "isr_files": ["firmware/hal/fm1_isr.S"]
+}

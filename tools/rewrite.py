@@ -118,6 +118,10 @@ def asm_replacement(template, rest):
             calls.append('VFM1_BARRIER()')
         elif re.fullmatch(r'%0 ?= ?icfg', s) and ops:
             calls.append(f'({ops[0]}) = vfm1_icfg_get()')
+        elif re.fullmatch(r'%0 ?= ?cnum', s) and ops:
+            calls.append(f'({ops[0]}) = 0')                 # the core: always the first
+        elif re.fullmatch(r'%0 ?= ?(sp|usp|ssp)', s) and ops:
+            calls.append(f'({ops[0]}) = vfm1_sp()')
         elif re.fullmatch(r'icfg ?= ?%0', s) and ops:
             calls.append(f'vfm1_icfg_set({ops[0]})')
         elif s.startswith('.'):

@@ -21,6 +21,7 @@ void vfm1_idle(void);                 /* wait for an interrupt */
 uint32_t vfm1_icfg_get(void);
 void vfm1_icfg_set(uint32_t v);
 void vfm1_unsupported(const char *what);
+uint32_t vfm1_sp(void);               /* the stack pointer (sp, usp, ssp) */
 
 #ifdef __cplusplus
 }
