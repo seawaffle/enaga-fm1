@@ -62,7 +62,7 @@ public:
 
     void audio(const float *, float *out, uint32_t frames) override { vfm1_audio(out, frames); }
 
-    void on_pad_press(int pad, int) override { vfm1_press(VFM1_KEY0 + pad, 1); }
+    void on_pad_press(int pad, int velocity) override { vfm1_press(VFM1_KEY0 + pad, velocity); }
     void on_pad_release(int pad) override { vfm1_press(VFM1_KEY0 + pad, 0); }
 
     void on_key(int key, bool down) override {
@@ -74,7 +74,7 @@ public:
         default: break;
         }
         const int id = button_for_key(key);
-        if (id >= 0) vfm1_press(id, down ? 1 : 0);
+        if (id >= 0) vfm1_press(id, down ? 100 : 0);
     }
 
     void on_encoder(int encoder, int delta) override {

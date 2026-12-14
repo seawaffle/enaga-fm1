@@ -152,8 +152,9 @@ static void yield(void)
     vfm1_switch(&fw_ctx, &app_ctx);
 }
 
-/* ---- interrupts: the main code's cli/sti, ICFG's bit 8, each source's enable in ICFG(n) */
-static volatile uint8_t irq_on;
+/* ---- interrupts: ICFG's bit 9 (the main code's cli / sti) and bit 8 (the global enable), each source's enable in
+ * ICFG(n); both bits set = interrupts on (as the SDK's cpu_irq_disabled reads them) */
+#define IRQS_ON(v) (((v) & 0x300u) == 0x300u)
 /* who is running: the main code (0), the audio interrupt, run from the app's main context ahead of the sound (1), or
  * TIMER5, from Enaga's audio callback (2), which can come in on top of either */
 enum { LV_MAIN, LV_ALNK, LV_TIMER };
@@ -198,7 +199,7 @@ static const uint8_t ENCPOS[VFM1_NENC][4] = {   /* A at (col, row), B at (col, r
     {0, 0, 1, 0}, {2, 0, 3, 0}, {8, 1, 9, 1}, {8, 0, 9, 0}, {6, 0, 7, 0}, {4, 0, 5, 0}, {0, 5, 1, 5},
 };
 static uint32_t sr_shift, sr_latch = 0xFFFFu;
-static volatile uint8_t ids_down[VFM1_NIDS];
+static volatile uint8_t ids_down[VFM1_NIDS];   /* the velocity each key is held at (1..127), 0 = up */
 static volatile int32_t enc_queue[VFM1_NENC];  /* detents still to turn (main context adds, interrupts take) */
 static uint8_t enc_phase[VFM1_NENC];           /* 0..3: the quadrature cycle, 0 = at rest */
 static uint32_t enc_hold;
@@ -394,6 +395,36 @@ static uint8_t flash_byte(uint8_t b)           /* one byte each way */
     return r;
 }
 
+/* ---- the ADC: the two analog key rows (PA7, PA8: felucca-bsp's velocity sensing) read for the column the panel
+ * scan has selected, each key as its carbon pill would (lib/sense.c's numbers, measured on an FM-1): 1023 open,
+ * seated 190 (the hardest) to 262 (the lightest) with the row pulled up, 450 to 1000 with it driven high. The top
+ * row (PA6) through PA10, its LED line: a pressed key lifts it 27 (the lightest) to 44 (the hardest). The pot and
+ * the battery read full. */
+static uint32_t adc_value = 1023u;
+
+static int selected_col(void)
+{
+    uint32_t col;
+    for (col = 0; col < NCOL; col++)
+        if (!(sr_latch & (1u << col))) return (sr_latch | (1u << col)) == 0xFFFFu ? (int)col : -1;
+    return -1;
+}
+
+static uint32_t adc_read(uint32_t ch)
+{
+    int col = selected_col();
+    uint32_t row = ch == 0u ? 3u : ch == 1u ? 4u : 2u, vel, pin = row == 3u ? 7u : 8u;
+    int id;
+    if (ch > 2u || col < 0) return 1023u;
+    id = KEYMAP[row][col];
+    vel = id >= 0 ? ids_down[id] : 0u;
+    if (ch == 2u) return vel ? 100u + 27u + vel * 17u / 127u : 100u;
+    if (!vel) return 1023u;
+    if (!(IO32(PORT(PA) + 0x08u) & (1u << pin)))   /* DIR clear: the row driven */
+        return 450u + (127u - vel) * 550u / 126u;
+    return 190u + (127u - vel) * 72u / 126u;
+}
+
 /* ---- the models: reads prepared before an access, writes acted on after */
 static void before_access(uint32_t a)
 {
@@ -404,7 +435,7 @@ static void before_access(uint32_t a)
     else if (a == SPI1_BUF) IO32(SPI1_BUF) = BUF_SENTINEL;
     else if (a == SPI1_CNT) IO32(SPI1_CNT) = 0;
     else if (a == ADC_CON) IO32(ADC_CON) |= 0x80u;
-    else if (a == ADC_RES) IO32(ADC_RES) = 1023u;
+    else if (a == ADC_RES) IO32(ADC_RES) = adc_value;
     else if (a == SPI0_CON) IO32(SPI0_CON) = (IO32(SPI0_CON) | 0x8000u) & ~0x4000u;
     else if (a == SPI0_BUF) IO32(SPI0_BUF) = BUF_SENTINEL | fl.buf_rx;
     else if (a == SFC_CON) IO32(SFC_CON) &= ~0x80000000u;
@@ -413,6 +444,7 @@ static void before_access(uint32_t a)
 
 static void on_write(uint32_t a, uint32_t old, uint32_t v)
 {
+    if (a == ADC_CON && (v & 0x10u) && !(old & 0x10u)) adc_value = adc_read((v >> 8) & 0xFu);
     if (a == PORT(PA) + P_OUT) {
         if ((v & 8u) && !(old & 8u)) sr_shift = ((sr_shift << 1) | ((v >> 4) & 1u)) & 0xFFFFu;
         if ((v & 2u) && !(old & 2u)) sr_latch = sr_shift;
@@ -483,8 +515,8 @@ uint32_t vfm1_sp(void)
     __asm__ volatile("mv .s2 B15, %0" : "=b"(sp));
     return sp;
 }
-void vfm1_cli(void) { if (level == LV_MAIN) irq_on = 0; }
-void vfm1_sti(void) { if (level == LV_MAIN) irq_on = 1; }
+void vfm1_cli(void) { if (level == LV_MAIN) icfg &= ~0x200u; }
+void vfm1_sti(void) { if (level == LV_MAIN) icfg |= 0x200u; }
 uint32_t vfm1_icfg_get(void) { return icfg; }
 void vfm1_icfg_set(uint32_t v) { icfg = v; }
 
@@ -509,7 +541,9 @@ void vfm1_init(void (*entry)(void))
     fw_ctx.b15 = (uint32_t)(uintptr_t)&fw_stack[FW_STACK_WORDS - 4u];
     fw_ctx.b3 = (uint32_t)(uintptr_t)fw_trampoline;
     __asm__ volatile("mv .s2 B14, %0" : "=b"(fw_ctx.b14));
-    irq_on = 0;
+    icfg = 0;
+    IO32(0x119A0u) = 0x45400203u;              /* the audio clock as the FM-1's loader leaves it (felucca-bsp checks) */
+    IO32(0x119A4u) = 0x3F503026u;
 }
 
 /* The audio interrupt, from the main context: the halves rendered ahead until the FIFO holds AHEAD frames. The main
@@ -517,7 +551,7 @@ void vfm1_init(void (*entry)(void))
 #define AHEAD 1024u
 static void pump_audio(void)
 {
-    if (!irq_on || !(icfg & 0x100u)) return;
+    if (!IRQS_ON(icfg)) return;
     level = LV_ALNK;
     while (fifo_count() < AHEAD) {
         if (!produce_half()) break;
@@ -546,7 +580,7 @@ void vfm1_audio(float *out, uint32_t frames)
     block_tscl = tscl();
     level = LV_TIMER;
     commit(&pend[below]);                      /* a write it finished just before this */
-    if (irq_on && (icfg & 0x100u)) {
+    if (IRQS_ON(icfg)) {
         /* TIMER5: 10 kHz, 13.33 a block */
         t5_due += 40u;
         for (t5 = 0; t5_due >= 3u; t5_due -= 3u, t5++) {
@@ -579,9 +613,9 @@ void vfm1_audio(float *out, uint32_t frames)
     }
 }
 
-void vfm1_press(int id, int down)
+void vfm1_press(int id, int velocity)
 {
-    if (id >= 0 && id < VFM1_NIDS) ids_down[id] = down ? 1u : 0u;
+    if (id >= 0 && id < VFM1_NIDS) ids_down[id] = (uint8_t)(velocity < 0 ? 0 : velocity > 127 ? 127 : velocity);
 }
 
 void vfm1_turn(int encoder, int detents)

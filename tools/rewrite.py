@@ -15,6 +15,8 @@ import shutil
 import sys
 from pathlib import Path
 
+TYPE_NAME = re.compile(r'\s*(?:const\s+|volatile\s+|unsigned\s+|signed\s+)*'
+                       r'(?:u?int(?:8|16|32|64|ptr)_t|char|short|int|long(?:\s+long)?|void|size_t)\s*\**\s*')
 C_EXT = {'.c', '.h', '.cc', '.cpp', '.inc', '.hpp'}
 
 CAST = re.compile(r'\(\s*((?:const\s+)?volatile\s+(?:const\s+)?[A-Za-z_][\w\s]*?\*)\s*\)\s*')
@@ -35,6 +37,10 @@ def primary(text, i):
             elif text[j] == ')':
                 depth -= 1
                 if depth == 0:
+                    if TYPE_NAME.fullmatch(text[i + 1:j]):   # a cast: (uintptr_t)0x11838u is one operand
+                        rest = primary(text, j + 1)
+                        if rest:
+                            return i, rest[1]
                     return i, j + 1
         return None
     m = re.match(r'[A-Za-z_0-9][\w]*', text[i:])
@@ -120,6 +126,8 @@ def asm_replacement(template, rest):
             calls.append(f'({ops[0]}) = vfm1_icfg_get()')
         elif re.fullmatch(r'%0 ?= ?cnum', s) and ops:
             calls.append(f'({ops[0]}) = 0')                 # the core: always the first
+        elif re.fullmatch(r'%0 ?= ?(reti|rets|rete)', s) and ops:
+            calls.append(f'({ops[0]}) = 0')                 # a return address (crash and hang reports): none
         elif re.fullmatch(r'%0 ?= ?(sp|usp|ssp)', s) and ops:
             calls.append(f'({ops[0]}) = vfm1_sp()')
         elif re.fullmatch(r'icfg ?= ?%0', s) and ops:

@@ -84,10 +84,20 @@ def main():
         shutil.rmtree(app)
     app.mkdir(parents=True)
 
+    for command in recipe.get("prepare", []):          # the firmware's own generators (fonts, tables), in its folder
+        r = subprocess.run([sys.executable if a == "python3" else a for a in command], cwd=fw,
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            raise SystemExit(f"prepare failed: {' '.join(command)}")
     report = []
     units = []
     for i, unit in enumerate(recipe["units"]):
         text = preprocess(gcc, fw, unit, recipe)
+        for pattern, replacement in recipe.get("replace", []):   # what the rewrite cannot see: checks on FM-1 addresses
+            text, n = re.subn(pattern, replacement, text)
+            if not n:
+                raise SystemExit(f"{unit}: replace matched nothing: {pattern}")
         text, n1 = rewrite.rewrite_casts(text, rewrite.CAST)
         text, n2 = rewrite.rewrite_casts(text, rewrite.LITERAL_CAST)
         text = rewrite.rewrite_asm(text, report, unit)

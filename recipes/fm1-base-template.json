@@ -1,0 +1,50 @@
+{
+  "name": "FM1 Base",
+  "folder": "FM1BASE",
+  "source": "https://github.com/charlesvestal/fm1-base (template/), with felucca-bsp in bsp/",
+  "prepare": [
+    [
+      "mkdir",
+      "-p",
+      "build/gen"
+    ],
+    [
+      "python3",
+      "tools/gen_font.py",
+      "build/gen/felucca_font.h"
+    ],
+    [
+      "python3",
+      "tools/gen_words.py",
+      "template/words.tsv",
+      "build/gen/web-words",
+      "build/gen/ann_words.h"
+    ]
+  ],
+  "units": [
+    "device/unity.c"
+  ],
+  "include": [
+    "bsp/chip",
+    "bsp/boards/fm1",
+    "device",
+    "include",
+    "lib",
+    "template",
+    "build/gen"
+  ],
+  "defines": {
+    "FELUCCA_ID": "\"FM-1_1100\"",
+    "APP_VER": "\"0.0\""
+  },
+  "entry": "fm1_cstart",
+  "isr_files": [
+    "bsp/chip/fm1_isr.S"
+  ],
+  "replace": [
+    [
+      "addr >= 0x01C00000u && addr < 0x01C7FD50u &&\\s*2u \\* half_words \\* sizeof\\(int32_t\\) <= 0x01C7FD50u - addr",
+      "1 /* (the buffer in FM-1 RAM: not on Enaga) */"
+    ]
+  ]
+}
