@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """Write recipes for firmwares built the Felucca way: firmware/{hal,src,gen}, and a tools/build.py that compiles
-one unity file ("-c", FW / "src" / "NAME.c") and makes its generated headers in generate().
+one unity file ("-c", FW / "src" / "NAME.c") and the units of its O2_UNITS list, and makes its generated headers
+in generate().
 
     discover.py REPO_DIR... [--out recipes/auto]
 
@@ -14,8 +15,9 @@ import sys
 from pathlib import Path
 
 UNIT = re.compile(r'"-c",\s*(?:FW|SRC|ROOT)\s*/\s*"src"\s*/\s*"([\w.]+\.c)"')
+O2_UNITS = re.compile(r'^O2_UNITS\s*=\s*\[([^\]]*)\]', re.M)   # more units, at -O2, under firmware/src
 INCLUDE = re.compile(r'"-I(firmware/[\w/.-]+)"')
-GENERATE = ("import runpy, sys; sys.argv = ['tools/build.py']; "
+GENERATE = ("import runpy, sys; sys.argv = ['tools/build.py']; sys.path.insert(0, 'tools'); "
             "runpy.run_path('tools/build.py', run_name='enaga_fm1')['generate']()")
 
 
@@ -42,8 +44,9 @@ def recipe(repo, taken):
         return None, "no firmware/hal/fm1_isr.S"
     include = list(dict.fromkeys(["firmware/hal", "firmware/src", *INCLUDE.findall(text), "firmware/gen",
                                   "build/gen"]))
+    extra = [u for m in O2_UNITS.findall(text) for u in re.findall(r'"([\w/.-]+\.c)"', m)]
     r = {"name": repo.name.split("_", 1)[-1][:23], "folder": folder_name(repo.name, taken),
-         "source": repo.name, "units": [f"firmware/src/{units[0]}"], "include": include,
+         "source": repo.name, "units": [f"firmware/src/{u}" for u in [units[0], *extra]], "include": include,
          "defines": {"FELUCCA_ID": '"FM-1_990"', "APP_VER": '"0.0"'},
          "entry": "fm1_cstart", "isr_files": ["firmware/hal/fm1_isr.S"]}
     if re.search(r'^def generate\(\)', text, re.M):

@@ -33,7 +33,7 @@ def port(recipe, repo):
     log = p.stdout + p.stderr
     (app / "port.log").write_text(log)
     stage = "built" if p.returncode == 0 and (app / "build" / f"{r['folder']}.ENA").exists() else (
-        "prepare" if "prepare failed" in log else "preprocess" if "-E" in log and "CalledProcessError" in log
+        "prepare" if "prepare failed" in log else "preprocess" if "preprocess failed" in log
         else "link" if "undefined reference" in log else "compile")
     return r, app, stage, ("" if stage == "built" else last_error(log))
 

@@ -482,7 +482,7 @@ static const uint32_t MODELLED[] = {T4_CNT, T5_CON, SPI1_CON, SPI1_BUF, SPI1_ADR
                                     ADC_RES, PORT(PA) + P_OUT, PORT(PA) + P_IN, PORT(PB) + P_IN, SPI0_CON, SPI0_BUF,
                                     SFC_CON, PORTD_OUT, USB_CON1};
 
-uintptr_t vfm1_io(uint32_t addr)
+unsigned int vfm1_io(unsigned int addr)
 {
     pending_t *p = &pend[level];
     if (p->addr) commit(p);
@@ -509,7 +509,7 @@ uintptr_t vfm1_io(uint32_t addr)
 
 void vfm1_barrier(void) {}
 
-uint32_t vfm1_sp(void)
+unsigned int vfm1_sp(void)
 {
     uint32_t sp;
     __asm__ volatile("mv .s2 B15, %0" : "=b"(sp));
@@ -517,8 +517,8 @@ uint32_t vfm1_sp(void)
 }
 void vfm1_cli(void) { if (level == LV_MAIN) icfg &= ~0x200u; }
 void vfm1_sti(void) { if (level == LV_MAIN) icfg |= 0x200u; }
-uint32_t vfm1_icfg_get(void) { return icfg; }
-void vfm1_icfg_set(uint32_t v) { icfg = v; }
+unsigned int vfm1_icfg_get(void) { return icfg; }
+void vfm1_icfg_set(unsigned int v) { icfg = v; }
 
 static const char *unsupported_what;
 void vfm1_unsupported(const char *what) { unsupported_what = what; }

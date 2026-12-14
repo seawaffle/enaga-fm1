@@ -28,16 +28,34 @@ import rewrite  # noqa: E402
 LIBC = ["memcpy", "memset", "memcmp", "memmove", "strlen", "strcmp", "strncmp", "strcpy", "strncpy", "strchr",
         "strrchr", "strcat", "strncat", "strstr", "abs", "labs", "atoi", "qsort", "rand", "srand", "puts",
         "snprintf", "sprintf", "vsnprintf", "printf"]
+# The FM-1's compiler has uint32_t / int32_t as unsigned int / int, GCC for the C674x unsigned long / long: the same
+# 32 bits, but a firmware that declares a function with one and defines it with the other builds only with its own
+FM1_TYPES = ["-U__UINT32_TYPE__", "-D__UINT32_TYPE__=unsigned int", "-U__INT32_TYPE__", "-D__INT32_TYPE__=int",
+             "-U__UINT_LEAST32_TYPE__", "-D__UINT_LEAST32_TYPE__=unsigned int",
+             "-U__INT_LEAST32_TYPE__", "-D__INT_LEAST32_TYPE__=int"]
 FW_FLAGS = ["-std=gnu11", "-w", "-Wno-error", "-fno-strict-aliasing"]
 
 
-def preprocess(gcc, fw, unit, recipe):
+def preprocess(gcc, fw, unit, recipe, found=()):
+    """the unit preprocessed; a header it cannot find but the firmware has elsewhere: its folder added, again"""
     cmd = [str(gcc), "-E", "-P", "-march=c674x", "-mlittle-endian", "-ffreestanding", "-std=gnu11",
-           f"-I{ROOT / 'runtime'}", *[f"-I{fw / d}" for d in recipe.get("include", [])],
+           f"-I{ROOT / 'runtime'}", *[f"-I{fw / d}" for d in recipe.get("include", [])], *[f"-I{d}" for d in found],
            *[f"-D{k}={v}" if v is not None else f"-D{k}" for k, v in recipe.get("defines", {}).items()],
-           *[f"-D{n}=fw_{n}" for n in LIBC],
+           *[f"-D{n}=fw_{n}" for n in LIBC], *FM1_TYPES,
            str(fw / unit)]
-    return subprocess.run(cmd, check=True, capture_output=True, text=True, cwd=fw).stdout
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=fw)
+    m = re.search(r"fatal error: ([\w./-]+): No such file", r.stderr)
+    if r.returncode and m and len(found) < 8:
+        name = m.group(1)
+        hits = sorted(h for h in fw.rglob(Path(name).name) if str(h).endswith(name) and "build" not in h.parts[-6:-1])
+        if hits:
+            d = Path(str(hits[0])[: -len(name)])
+            if d not in found:
+                return preprocess(gcc, fw, unit, recipe, (*found, d))
+    if r.returncode:
+        print(r.stderr[-3000:])
+        raise SystemExit(f"preprocess failed: {unit}")
+    return r.stdout
 
 
 def isr_stubs(fw, recipe):
@@ -114,14 +132,19 @@ def main():
     for f in (ROOT / "runtime").iterdir():
         if f.suffix in (".c", ".cpp", ".h"):
             shutil.copyfile(f, app / f.name)
+    manifest_flags = list(FW_FLAGS)
     manifest = {"enaga": "0.6.0", "apps": [{
         "folder": recipe["folder"], "name": recipe["name"], "kind": "instrument",
         "summary": f"{recipe['name']}, an FM-1 firmware, on the virtual FM-1.",
         "description": "Built from the firmware's own source by enaga-fm1.",
-        "build": {"gcc": {**{u: FW_FLAGS for u in units}, "fw_isr.c": FW_FLAGS, "fw_links.c": FW_FLAGS}}}]}
+        "build": {"gcc": {**{u: manifest_flags for u in units}, "fw_isr.c": FW_FLAGS, "fw_links.c": FW_FLAGS}}}]}
 
+    # what the firmware's own assembly defines (the second core's entry, its stacks): an address is all the C code
+    # takes of them; the second core never starts here, and the firmwares carry on with one
+    asm_globals = {g for f in fw.rglob("*.S") if "build" not in f.parts
+                   for g in re.findall(r'^\s*\.globl\s+(\w+)', f.read_text(errors="replace"), re.M)}
     links = set()
-    for attempt in range(3):
+    for attempt in range(4):
         (app / "fw_links.c").write_text(link_symbols(links))
         (app / "enaga-app.json").write_text(json.dumps(manifest, indent=2))
         code, out = build(enaga, app)
@@ -129,10 +152,15 @@ def main():
             print(out.strip().splitlines()[-1] if out.strip() else "built")
             print(f"app: {app / 'build' / (app.name + '.ENA')}")
             return 0
+        if "internal compiler error" in out and "-fno-schedule-insns2" not in manifest_flags:
+            # GCC's C6x scheduling crashes on some very large functions: again without it (still -O2)
+            manifest_flags.append("-fno-schedule-insns2")
+            print("GCC crashed: again with -fno-schedule-insns2")
+            continue
         missing = set(re.findall(r"undefined reference to `([^']+)'", out))
         texts = "".join((app / u).read_text() for u in units)
         new = {m for m in missing if m not in links and
-               (m.startswith("_") or re.search(r"\b" + re.escape(m) + r"\s*\[\s*\]", texts))}
+               (m.startswith("_") or re.search(r"\b" + re.escape(m) + r"\s*\[\s*\]", texts) or m in asm_globals)}
         if not new:
             print(out[-6000:])
             if missing:
