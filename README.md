@@ -1,0 +1,42 @@
+# enaga-fm1
+
+FM-1 firmwares as [Enaga](https://github.com/seawaffle/enaga) apps, built from their own source.
+
+Most FM-1 firmwares share Felucca's hardware layer (`hal/`), and their own code reaches the hardware only through
+it. This repository runs such a firmware on a **virtual FM-1**: the firmware's C code runs natively on the SmplTrek,
+and its hardware is modelled.
+
+- `tools/rewrite.py` turns every hardware access in the (preprocessed) source into a call to `vfm1_io()`, and the
+  CPU's own instructions (`cli`, `sti`, `csync`...) into calls too. Nothing else in the firmware changes, whichever
+  version of `hal/` it carries.
+- `runtime/vfm1.c` is the virtual FM-1: the panel's key matrix behind its 74HC595 chain, the encoders, the timers,
+  the audio DMA (two half buffers, 44.1 kHz, converted to 48 kHz), the screen's ST7789 controller on SPI1, the flash
+  chip on SPI0, the ADC. The firmware's main code runs on its own stack, resumed from the app's `update()`; its
+  interrupts run from Enaga's audio callback.
+- `runtime/vfm1_app.cpp` is the Enaga app: the SmplTrek's panel mapped onto the FM-1's, and the FM-1's 240 x 240
+  colour screen shown on Enaga's 128 x 128 grey one.
+- `tools/port.py RECIPE FIRMWARE_DIR` builds a firmware into an app; `recipes/` says how each one builds.
+
+## The panel
+
+| SmplTrek | FM-1 |
+| --- | --- |
+| pads 1-15 | note keys F3-G4 |
+| STEP 1-12 | note keys G#4-G5 |
+| knobs A-D | K1-K4 |
+| VALUE | SELECT encoder |
+| UP / DOWN | ALGORITHM encoder |
+| LEFT / RIGHT | PRESET encoder |
+| F1-F8 | FX, SEL, ENV, LFO, EDIT, GLO, ARP, SEQ |
+| OK, CLR | SAVE, HOME |
+| OCTAVE < > | OCT-, OCT+ |
+| STEP 15, STEP 16 | REC, PLAY |
+
+## Status
+
+A prototype. Dinghy runs on Enaga's emulator: its screen, its keys, its sound in tune. Not yet: USB and Bluetooth
+(the firmware sees neither connected), MIDI, the LEDs, keeping the flash on the card, the second core.
+
+## Licence
+
+GPL-3.0-only, as the firmwares and Felucca's hardware layer it follows.

@@ -1,0 +1,10 @@
+{
+  "name": "Dinghy",
+  "folder": "DINGHY",
+  "source": "https://github.com/zvenson/dinghy",
+  "units": ["firmware/src/dinghy.c"],
+  "include": ["firmware/hal", "firmware/src", "firmware/gen"],
+  "defines": {"FELUCCA_ID": "\"FM-1_990\"", "APP_VER": "\"0.0\""},
+  "entry": "fm1_cstart",
+  "isr_files": ["firmware/hal/fm1_isr.S"]
+}
