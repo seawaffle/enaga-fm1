@@ -3,13 +3,16 @@
 """Run a ported firmware on Enaga's emulator: boot it, play a pad and a STEP key, measure the pitch and the level,
 and keep the last screen.
 
-    ENAGA_EMULATOR=... emulate_app.py APP_DIR [--boot-ms 2500]
+    ENAGA_EMULATOR=... emulate_app.py APP_DIR [--boot-ms 2500] [--json OUT.json]
+
+Each run works in APP_DIR/build/emulate (the card image, the app), so several can run at once.
 """
-import argparse, math, os, sys
+import argparse, json, os, sys
 from pathlib import Path
 
 ENAGA = Path(os.environ.get("ENAGA", Path.home() / "workspace" / "enaga"))
 sys.path.insert(0, str(ENAGA / "tools"))
+import emulate  # noqa: E402
 from emulate import Emulation  # noqa: E402
 
 MS = 372_000
@@ -52,35 +55,46 @@ def main():
     ap.add_argument("app")
     ap.add_argument("--boot-ms", type=int, default=2500)
     ap.add_argument("--gap-ms", type=int, default=1500, help="after the pad's release, before the STEP key")
+    ap.add_argument("--json", help="the results, for a batch")
     args = ap.parse_args()
+    out = Path(args.app) / "build"
+    emulate.WORK = out                          # (emulate/: this run's own card image)
     emu = Emulation(args.app, keep_audio=True)
+    res = {}
+
+    def measure(what, note=""):
+        hz, peak = pitch_and_level(emu)
+        res[what] = [round(hz, 1), round(peak, 4)]
+        print(f"{what}: {hz:.1f} Hz, peak {peak:.3f}{note}")
+
     emu.run(args.boot_ms * MS)
-    hz, peak = pitch_and_level(emu)
-    print(f"idle: {hz:.1f} Hz, peak {peak:.3f}")
+    measure("idle")
     pad(emu, 0, 6000)
     emu.run(300 * MS)
-    hz, peak = pitch_and_level(emu)
-    print(f"pad 1 held: {hz:.1f} Hz, peak {peak:.3f}  (F3 = 174.6 Hz)")
+    measure("pad 1 held", "  (F3 = 174.6 Hz)")
     pad(emu, 0, 0)
     emu.run(args.gap_ms * MS)
-    hz, peak = pitch_and_level(emu)
-    print(f"{args.gap_ms} ms after: {hz:.1f} Hz, peak {peak:.3f}")
+    measure(f"{args.gap_ms} ms after")
     emu.key(STEP1, True)
     emu.run(300 * MS)
-    hz, peak = pitch_and_level(emu)
-    print(f"STEP 1 held: {hz:.1f} Hz, peak {peak:.3f}  (G#4 = 415.3 Hz)")
+    measure("STEP 1 held", "  (G#4 = 415.3 Hz)")
     emu.key(STEP1, False)
     emu.run(300 * MS)
-    for line in emu.log()[-6:]:
+    rep = emu.report()
+    res.update(log=emu.log()[-6:], app_running=rep["app_running"], app_status=rep["app_status"],
+               crash=rep["crash_reason"], overruns=emu.word("audio_overruns"))
+    for line in res["log"]:
         print("  log:", line)
-    out = Path(args.app) / "build"
     frame, _ = emu.cpu.oled_frame()
+    res["screen_lit"] = sum(1 for b in frame if b) if isinstance(frame, (bytes, bytearray)) else None
     from display import png                     # the emulator's own
     (out / "frame.png").write_bytes(png(frame))
     wav, _ = emu.audio_wav()
     if wav:
         (out / "emulate.wav").write_bytes(wav)
-    print("overruns:", emu.word("audio_overruns"))
+    print("overruns:", res["overruns"])
+    if args.json:
+        Path(args.json).write_text(json.dumps(res))
     return 0
 
 

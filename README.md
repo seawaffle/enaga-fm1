@@ -21,6 +21,10 @@ and its hardware is modelled.
   include folders and defines, its entry, the files declaring its interrupt wrappers, the generators to run first
   (`prepare`), and, rarely, a text replacement for what the rewrite cannot see (`replace`: a check that a buffer
   lies in FM-1 RAM, say).
+- `tools/discover.py REPO...` writes recipes for firmwares built the Felucca way (`firmware/{hal,src,gen}` and a
+  `tools/build.py` compiling one unity file); their `prepare` step runs the firmware's own `generate()`, its Python
+  generators, so only run it on firmwares you would build anyway.
+- `tools/batch.py RECIPES REPOS` ports each and tries it on the emulator, with a table of what happened.
 - `tests/emulate_app.py APP_DIR` plays a built app on Enaga's emulator: a pad, its release, a STEP key; it reports
   the pitch and level of each and keeps the last screen.
 
